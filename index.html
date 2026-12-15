@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FormCheck 形准 · AI动作纠正</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#0b0e13;color:#f2f4f8;min-height:100dvh}
+header{padding:16px 18px 8px;display:flex;justify-content:space-between;align-items:center}
+h1{font-size:22px;letter-spacing:.5px}h1 span{color:#3ddc84}
+.sub{color:#8b93a5;font-size:13px;margin-top:2px}
+.tabs{display:flex;gap:8px;padding:10px 14px;overflow-x:auto}
+.tab{flex:1;min-width:76px;padding:11px 6px;border-radius:12px;border:1px solid #232a38;background:#141a24;color:#c8cfdd;font-size:15px;font-weight:600;cursor:pointer}
+.tab.on{background:#3ddc84;color:#06240f;border-color:#3ddc84}
+.stage{position:relative;margin:4px 14px;border-radius:18px;overflow:hidden;background:#000;aspect-ratio:3/4;max-height:62dvh;width:calc(100% - 28px)}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+video{transform:scaleX(-1)}canvas{transform:scaleX(-1)}
+#hint{position:absolute;left:12px;right:12px;bottom:12px;background:rgba(0,0,0,.62);backdrop-filter:blur(6px);border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.5}
+#feedback{margin:12px 14px 0;padding:16px;border-radius:16px;background:#141a24;border:1px solid #232a38;text-align:center;font-size:24px;font-weight:800;line-height:1.35;min-height:76px;display:flex;align-items:center;justify-content:center}
+#feedback.good{color:#3ddc84;border-color:#1f5c3a}
+#feedback.bad{color:#ff5d5d;border-color:#6b2424}
+#angles{display:flex;gap:8px;margin:10px 14px 0}
+.angle{flex:1;background:#141a24;border:1px solid #232a38;border-radius:12px;padding:9px 4px;text-align:center}
+.angle b{display:block;font-size:19px}.angle i{font-style:normal;color:#8b93a5;font-size:12px}
+.controls{display:flex;gap:10px;padding:14px}
+button.main{flex:2;padding:15px;border:0;border-radius:14px;background:#3ddc84;color:#06240f;font-size:17px;font-weight:800;cursor:pointer}
+button.ghost{flex:1;padding:15px;border-radius:14px;border:1px solid #2a3346;background:#141a24;color:#e8ecf4;font-size:15px;font-weight:700;cursor:pointer}
+#viewRow{display:none;gap:8px;padding:0 14px}
+#viewRow button{flex:1;padding:9px;border-radius:10px;border:1px solid #2a3346;background:#141a24;color:#c8cfdd;font-weight:700}
+#viewRow button.on{background:#fff;color:#000}
+footer{color:#697386;font-size:12px;text-align:center;padding:4px 20px 22px;line-height:1.6}
+</style>
+</head>
+<body>
+<header><div><h1>FormCheck <span>形准</span></h1><div class="sub">摄像头动作捕捉 · 实时纠正</div></div></header>
+<div class="tabs" id="tabs"></div>
+<div id="viewRow"><button data-view="side" class="on">侧面机位</button><button data-view="front">正面机位</button></div>
+<div class="stage">
+  <video id="video" playsinline muted></video>
+  <canvas id="canvas"></canvas>
+  <div id="hint"></div>
+</div>
+<div id="feedback">选好动作，点开始训练</div>
+<div id="angles"></div>
+<div class="controls">
+  <button class="main" id="startBtn">开始训练</button>
+  <button class="ghost" id="voiceBtn">语音：开</button>
+</div>
+<footer>画面只在本机处理，不上传。纠正提示为训练参考，疼痛或不适请立即停止并咨询教练/医生。</footer>
+
+<script type="module">
+import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const EX = {
+  squat:{name:"深蹲",hint:"📷 手机放身体侧面，髋部高度，距离2-3米，全身入镜。"},
+  bench:{name:"卧推",hint:"📷 手机放卧推凳侧面，凳面高度，拍到头到髋。"},
+  deadlift:{name:"硬拉",hint:"📷 手机放身体侧面，膝盖高度，距离2-3米，全身入镜。"},
+  lat:{name:"高位下拉",hint:"📷 侧面：拍躯干后仰和拉杆位置；正面：拍左右对称。"}
+};
+let cur="squat", view="side", voice=true, running=false, landmarker=null, lastVideoTime=-1;
+let lastSpoken="", lastSpeakAt=0, smooth={};
+const $=id=>document.getElementById(id);
+const tabs=$("tabs");
+Object.entries(EX).forEach(([k,v])=>{
+  const b=document.createElement("button");b.className="tab"+(k===cur?" on":"");b.textContent=v.name;b.dataset.k=k;
+  b.onclick=()=>{cur=k;document.querySelectorAll(".tab").forEach(t=>t.classList.toggle("on",t.dataset.k===k));
+    $("viewRow").style.display=k==="lat"?"flex":"none";$("hint").textContent=v.hint;setFeedback("准备好后开始动作","");};
+  tabs.appendChild(b);
+});
+$("hint").textContent=EX[cur].hint;
+document.querySelectorAll("#viewRow button").forEach(b=>b.onclick=()=>{
+  view=b.dataset.view;document.querySelectorAll("#viewRow button").forEach(x=>x.classList.toggle("on",x===b));});
+$("voiceBtn").onclick=()=>{voice=!voice;$("voiceBtn").textContent="语音："+(voice?"开":"关");if(!voice)speechSynthesis.cancel();};
+
+function setFeedback(text,cls){
+  const f=$("feedback");f.textContent=text;f.className=cls||"";
+  if(voice&&cls==="bad"&&text!==lastSpoken&&Date.now()-lastSpeakAt>3500){
+    lastSpoken=text;lastSpeakAt=Date.now();
+    const u=new SpeechSynthesisUtterance(text);u.lang="zh-CN";u.rate=1.05;speechSynthesis.cancel();speechSynthesis.speak(u);
+  }
+}
+function angle(a,b,c){
+  const ab=[a.x-b.x,a.y-b.y],cb=[c.x-b.x,c.y-b.y];
+  const dot=ab[0]*cb[0]+ab[1]*cb[1];
+  const m=Math.hypot(...ab)*Math.hypot(...cb)||1;
+  return Math.acos(Math.max(-1,Math.min(1,dot/m)))*180/Math.PI;
+}
+function sm(key,val){smooth[key]=smooth[key]==null?val:smooth[key]*0.65+val*0.35;return smooth[key];}
+function showAngles(list){
+  $("angles").innerHTML=list.map(([n,v])=>`<div class="angle"><b>${Math.round(v)}°</b><i>${n}</i></div>`).join("");
+}
+// MediaPipe indices: 11/12 shoulder 13/14 elbow 15/16 wrist 23/24 hip 25/26 knee 27/28 ankle
+function side(lm){return (lm[23].visibility||0)>=(lm[24].visibility||0)?[11,13,15,23,25,27]:[12,14,16,24,26,28];}
+
+function analyze(lm){
+  const [S,E,W,H,K,A]=side(lm).map(i=>lm[i]);
+  const knee=sm("knee",angle(H,K,A)), hip=sm("hip",angle(S,H,K)), elbow=sm("elbow",angle(S,E,W));
+  const torso=sm("torso",Math.atan2(Math.abs(S.x-H.x),Math.abs(S.y-H.y))*180/Math.PI); // 0=直立
+  if(cur==="squat"){
+    showAngles([["膝角",knee],["髋角",hip],["躯干前倾",torso]]);
+    if(knee>150)return["站直，准备下蹲","good"];
+    if(torso>55)return["腰背挺直，别弯腰","bad"];
+    if(knee>115)return["再蹲低一点，大腿到平行","bad"];
+    if(hip<55)return["臀部往后坐，别全压膝盖","bad"];
+    return["深度不错，脚跟踩稳起身","good"];
+  }
+  if(cur==="bench"){
+    const wristDrift=sm("drift",Math.abs(W.x-S.x)*100);
+    showAngles([["肘角",elbow],["手腕偏移",wristDrift],["躯干角",torso]]);
+    if(elbow>155)return["锁肘完成，控制下放","good"];
+    if(wristDrift>16)return["手腕叠在手肘正上方","bad"];
+    if(elbow>115)return["再下放一点，杠到胸口","bad"];
+    if(elbow<55)return["下放太深，肩膀别疼","bad"];
+    return["推起，肩胛收紧别耸肩","good"];
+  }
+  if(cur==="deadlift"){
+    const back=sm("back",angle(S,H,K));
+    showAngles([["髋角",hip],["膝角",knee],["背角",back]]);
+    if(hip>155&&knee>155)return["站直锁髋，臀部夹紧","good"];
+    if(back<45&&knee>120)return["弓背了！挺胸，臀往后推","bad"];
+    if(knee<95)return["这是深蹲了，臀部抬高一点","bad"];
+    if(torso>70)return["躯干太水平，杠贴腿拉","bad"];
+    return["杠贴腿，蹬地拉起","good"];
+  }
+  // lat pulldown
+  if(view==="front"){
+    const shDiff=sm("shdiff",Math.abs(lm[11].y-lm[12].y)*100);
+    const elL=angle(lm[11],lm[13],lm[15]),elR=angle(lm[12],lm[14],lm[16]);
+    const elDiff=sm("eldiff",Math.abs(elL-elR));
+    showAngles([["肩高差",shDiff],["肘角差",elDiff],["左肘角",elL]]);
+    if(shDiff>5)return["左右肩膀放平，别耸肩","bad"];
+    if(elDiff>22)return["两边一起拉，别一边先动","bad"];
+    if(elL>150)return["手臂伸直，肩胛先下沉再拉","good"];
+    return["拉到上胸，肘往下往后","good"];
+  }
+  showAngles([["肘角",elbow],["躯干后仰",torso],["髋角",hip]]);
+  if(torso>28)return["身体别后仰太多，坐直拉","bad"];
+  if(elbow>150)return["伸直手臂，肩胛下沉","good"];
+  if(elbow>105)return["再拉低一点，到上胸","bad"];
+  if(W.y>S.y+0.22)return["拉太低了，到上胸就停","bad"];
+  return["肘往下往后，挺胸收背","good"];
+}
+
+async function init(){
+  const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  landmarker=await PoseLandmarker.createFromOptions(vision,{
+    baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",delegate:"GPU"},
+    runningMode:"VIDEO",numPoses:1});
+}
+$("startBtn").onclick=async()=>{
+  if(running)return;
+  $("startBtn").textContent="加载模型中…";
+  try{
+    if(!landmarker)await init();
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:1280},height:{ideal:960}},audio:false});
+    const video=$("video");video.srcObject=stream;await video.play();
+    running=true;$("startBtn").textContent="训练中";
+    setFeedback("站到画面里，开始动作","");
+    requestAnimationFrame(loop);
+  }catch(e){
+    $("startBtn").textContent="开始训练";
+    setFeedback("摄像头打不开：检查权限，用HTTPS打开","bad");
+  }
+};
+function loop(){
+  if(!running)return;
+  const video=$("video"),canvas=$("canvas");
+  if(video.currentTime!==lastVideoTime&&video.videoWidth){
+    lastVideoTime=video.currentTime;
+    canvas.width=video.videoWidth;canvas.height=video.videoHeight;
+    const res=landmarker.detectForVideo(video,performance.now());
+    const ctx=canvas.getContext("2d");ctx.clearRect(0,0,canvas.width,canvas.height);
+    if(res.landmarks&&res.landmarks[0]){
+      const du=new DrawingUtils(ctx);
+      du.drawConnectors(res.landmarks[0],PoseLandmarker.POSE_CONNECTIONS,{color:"#3ddc84",lineWidth:4});
+      du.drawLandmarks(res.landmarks[0],{color:"#ffffff",fillColor:"#3ddc84",radius:4});
+      const [text,cls]=analyze(res.landmarks[0]);
+      setFeedback(text,cls);
+    }else setFeedback("没看到人，全身进画面","");
+  }
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>
