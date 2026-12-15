@@ -101,7 +101,7 @@ function analyze(lm){
     showAngles([["膝角",knee],["髋角",hip],["躯干前倾",torso]]);
     if(knee>150)return["站直，准备下蹲","good"];
     if(torso>55)return["腰背挺直，别弯腰","bad"];
-    if(knee>115)return["再蹲低一点，大腿到平行","bad"];
+    if(knee>115)return["继续下蹲，臀往后坐",""];
     if(hip<55)return["臀部往后坐，别全压膝盖","bad"];
     return["深度不错，脚跟踩稳起身","good"];
   }
@@ -110,7 +110,7 @@ function analyze(lm){
     showAngles([["肘角",elbow],["手腕偏移",wristDrift],["躯干角",torso]]);
     if(elbow>155)return["锁肘完成，控制下放","good"];
     if(wristDrift>16)return["手腕叠在手肘正上方","bad"];
-    if(elbow>115)return["再下放一点，杠到胸口","bad"];
+    if(elbow>115)return["控制下放，杠往胸口走",""];
     if(elbow<55)return["下放太深，肩膀别疼","bad"];
     return["推起，肩胛收紧别耸肩","good"];
   }
@@ -137,16 +137,17 @@ function analyze(lm){
   showAngles([["肘角",elbow],["躯干后仰",torso],["髋角",hip]]);
   if(torso>28)return["身体别后仰太多，坐直拉","bad"];
   if(elbow>150)return["伸直手臂，肩胛下沉","good"];
-  if(elbow>105)return["再拉低一点，到上胸","bad"];
+  if(elbow>105)return["继续拉向胸口",""];
   if(W.y>S.y+0.22)return["拉太低了，到上胸就停","bad"];
   return["肘往下往后，挺胸收背","good"];
 }
 
 async function init(){
   const vision=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
-  landmarker=await PoseLandmarker.createFromOptions(vision,{
-    baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",delegate:"GPU"},
+  const opts=delegate=>({baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",delegate},
     runningMode:"VIDEO",numPoses:1});
+  try{landmarker=await PoseLandmarker.createFromOptions(vision,opts("GPU"));}
+  catch(e){landmarker=await PoseLandmarker.createFromOptions(vision,opts("CPU"));}
 }
 $("startBtn").onclick=async()=>{
   if(running)return;
